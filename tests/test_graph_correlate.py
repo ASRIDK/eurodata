@@ -171,3 +171,59 @@ def test_granger_p_does_not_swallow_api_errors(monkeypatch):
     x = pd.Series([float((i + 1) % 4) for i in range(12)])
     with pytest.raises(TypeError):
         correlate._granger_p(y, x)
+
+
+def test_fisher_pool_single_country_returns_its_own_r():
+    from eurodata.graph.correlate import _fisher_pool
+
+    r, p = _fisher_pool([0.6], [30])
+    assert abs(r - 0.6) < 1e-9
+    assert 0.0 < p < 0.05
+
+
+def test_fisher_pool_weights_larger_samples_more():
+    from eurodata.graph.correlate import _fisher_pool
+
+    r, _ = _fisher_pool([0.9, 0.1], [100, 5])
+    assert 0.8 < r < 0.9  # dominated by the n=100 country
+    equal, _ = _fisher_pool([0.9, 0.1], [20, 20])
+    assert 0.1 < equal < r
+
+
+def test_fisher_pool_zero_correlation_is_not_significant_and_symmetric():
+    from eurodata.graph.correlate import _fisher_pool
+
+    r, p = _fisher_pool([0.0, 0.0], [15, 15])
+    assert r == 0.0
+    assert abs(p - 1.0) < 1e-9
+    pos, p_pos = _fisher_pool([0.4, 0.3], [15, 20])
+    neg, p_neg = _fisher_pool([-0.4, -0.3], [15, 20])
+    assert abs(pos + neg) < 1e-12
+    assert abs(p_pos - p_neg) < 1e-12
+
+
+def test_fisher_pool_handles_perfect_correlation_without_overflow():
+    from eurodata.graph.correlate import _fisher_pool
+
+    r, p = _fisher_pool([1.0, -1.0, 1.0], [10, 10, 10])
+    assert -1.0 <= r <= 1.0
+    assert 0.0 <= p <= 1.0
+
+
+def test_combine_p_ignores_missing_values_and_handles_empty():
+    from eurodata.graph.correlate import _combine_p
+
+    assert _combine_p([]) is None
+    assert _combine_p([None, None]) is None
+    only = _combine_p([0.03, None])
+    assert only is not None and abs(only - 0.03) < 1e-9
+
+
+def test_combine_p_rewards_consistent_evidence_and_survives_zero():
+    from eurodata.graph.correlate import _combine_p
+
+    combined = _combine_p([0.04, 0.04, 0.04])
+    assert combined is not None and combined < 0.04
+    assert _combine_p([0.9, 0.8, 0.95]) > 0.5
+    zero = _combine_p([0.0, 0.5])
+    assert zero is not None and 0.0 <= zero < 1e-100
