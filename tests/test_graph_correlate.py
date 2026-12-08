@@ -3,6 +3,7 @@ import json
 import random
 
 import duckdb
+import pytest
 import pandas as pd
 
 from eurodata.api import EuroData
@@ -227,3 +228,87 @@ def test_combine_p_rewards_consistent_evidence_and_survives_zero():
     assert _combine_p([0.9, 0.8, 0.95]) > 0.5
     zero = _combine_p([0.0, 0.5])
     assert zero is not None and 0.0 <= zero < 1e-100
+
+
+def _growth_frame(series: dict[str, list[float]], start: int = 2000) -> pd.DataFrame:
+    rows = [
+        {"iso3": iso3, "year": start + i, "growth": g}
+        for iso3, values in series.items()
+        for i, g in enumerate(values)
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_pooled_lag_correlation_perfect_contemporaneous_relationship():
+    from eurodata.graph.correlate import _pooled_lag_correlation
+
+    base = [0.01, -0.02, 0.03, 0.00, -0.01, 0.02, 0.04, -0.03, 0.01, 0.02]
+    leader = _growth_frame({c: base for c in ("FRA", "DEU", "ITA")})
+    follower = _growth_frame({c: [2 * g for g in base] for c in ("FRA", "DEU", "ITA")})
+    result = _pooled_lag_correlation(leader, follower, lag=0)
+    assert result is not None
+    assert result["n_countries"] == 3
+    assert result["pooled_r"] > 0.99
+    assert result["per_country"]["FRA"] == {"correlation": 1.0, "n_years": 10}
+
+
+def test_pooled_lag_correlation_detects_one_year_lead_and_loses_a_year():
+    from eurodata.graph.correlate import _pooled_lag_correlation
+
+    base = [0.01, -0.02, 0.03, 0.00, -0.01, 0.02, 0.04, -0.03, 0.01, 0.02, -0.01]
+    countries = ("FRA", "DEU", "ITA")
+    leader = _growth_frame({c: base for c in countries})
+    follower = _growth_frame({c: [0.0] + base[:-1] for c in countries})  # lags by one year
+    lagged = _pooled_lag_correlation(leader, follower, lag=1)
+    assert lagged is not None
+    assert lagged["pooled_r"] > 0.99
+    # the shifted merge drops one year of overlap per country
+    assert lagged["per_country"]["DEU"]["n_years"] == 10
+
+
+def test_pooled_lag_correlation_skips_short_constant_and_too_few_countries():
+    from eurodata.graph.correlate import MIN_YEARS, _pooled_lag_correlation
+
+    base = [0.01, -0.02, 0.03, 0.00, -0.01, 0.02, 0.04, -0.03, 0.01, 0.02]
+    flat = [0.0] * len(base)  # no growth at all -> zero variance
+    short = base[: MIN_YEARS - 1]
+    leader = _growth_frame({"FRA": base, "DEU": base, "ITA": base, "ESP": base})
+    follower = _growth_frame({"FRA": base, "DEU": base, "ITA": flat, "ESP": short})
+    # ITA is constant and ESP is too short, leaving only two countries
+    assert _pooled_lag_correlation(leader, follower, lag=0) is None
+
+    follower_ok = _growth_frame({"FRA": base, "DEU": base, "ITA": base, "ESP": flat})
+    result = _pooled_lag_correlation(leader, follower_ok, lag=0)
+    assert result is not None
+    assert set(result["per_country"]) == {"FRA", "DEU", "ITA"}
+
+
+def test_growth_rate_frame_computes_yoy_change_per_country():
+    from eurodata.graph.correlate import _growth_rate_frame
+
+    con = _seeded()
+    records = [
+        Record("FRA", "nama_10_gdp", 2000, 100.0),
+        Record("FRA", "nama_10_gdp", 2001, 110.0),
+        Record("FRA", "nama_10_gdp", 2002, 99.0),
+        Record("DEU", "nama_10_gdp", 2000, 50.0),
+        Record("DEU", "nama_10_gdp", 2001, 50.0),
+    ]
+    load_records(con, "World Bank", records, vintage=dt.date(2021, 1, 1))
+    iid = con.execute("SELECT id FROM indicator WHERE api_code = 'nama_10_gdp'").fetchone()[0]
+    frame = _growth_rate_frame(con, iid)
+    fra = frame[frame["iso3"] == "FRA"].set_index("year")["growth"]
+    assert fra[2001] == pytest.approx(0.10)
+    assert fra[2002] == pytest.approx(-0.10)
+    deu = frame[frame["iso3"] == "DEU"]
+    assert list(deu["growth"]) == [0.0]
+    # first observation of each country has no growth rate
+    assert 2000 not in set(frame["year"])
+
+
+def test_growth_rate_frame_empty_for_indicator_without_data():
+    from eurodata.graph.correlate import _growth_rate_frame
+
+    con = _seeded()
+    iid = con.execute("SELECT id FROM indicator WHERE api_code = 'nama_10_gdp'").fetchone()[0]
+    assert _growth_rate_frame(con, iid).empty
