@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: data-refresh
@@ -54,14 +55,29 @@ jobs:
           path: data/releases/**
           if-no-files-found: warn
 
-      - name: Commit the updated freshness badge
+      # main is protected (required check "pytest (3.12)"), so the badge can't
+      # be pushed directly. Ship it as an auto-merging PR instead: CI runs on
+      # the PR, and squash auto-merge lands it once green. Note the commit
+      # message must NOT contain "[skip ci]" or the required check never runs.
+      - name: Publish the updated freshness badge via auto-merging PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add .github/badges/data-freshness.json
-          if git diff --cached --quiet; then
+          if git diff --quiet -- .github/badges/data-freshness.json; then
             echo "Badge unchanged."
-          else
-            git commit -m "chore(data): refresh freshness badge [skip ci]"
-            git push
+            exit 0
           fi
+          git checkout -b data/freshness-badge
+          git add .github/badges/data-freshness.json
+          git commit -m "chore(data): refresh freshness badge"
+          git push -f origin data/freshness-badge
+          pr=$(gh pr list --head data/freshness-badge --state open --json number --jq '.[0].number')
+          if [ -z "$pr" ]; then
+            pr=$(gh pr create --base main --head data/freshness-badge \
+              --title "chore(data): refresh freshness badge" \
+              --body "Automated freshness-badge update from the weekly data refresh. Auto-merges once CI is green." \
+              --json number --jq .number)
+          fi
+          gh pr merge "$pr" --auto --squash
