@@ -14,6 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -56,9 +57,9 @@ jobs:
           if-no-files-found: warn
 
       # main is protected (required check "pytest (3.12)"), so the badge can't
-      # be pushed directly. Ship it as an auto-merging PR instead: CI runs on
-      # the PR, and squash auto-merge lands it once green. Note the commit
-      # message must NOT contain "[skip ci]" or the required check never runs.
+      # be pushed directly. Ship it as an auto-merging PR instead. PRs opened
+      # with GITHUB_TOKEN don't trigger pull_request workflows, so CI is
+      # dispatched explicitly on the branch; squash auto-merge lands it once green.
       - name: Publish the updated freshness badge via auto-merging PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -75,9 +76,9 @@ jobs:
           git push -f origin data/freshness-badge
           pr=$(gh pr list --head data/freshness-badge --state open --json number --jq '.[0].number')
           if [ -z "$pr" ]; then
-            pr=$(gh pr create --base main --head data/freshness-badge \
+            gh pr create --base main --head data/freshness-badge \
               --title "chore(data): refresh freshness badge" \
-              --body "Automated freshness-badge update from the weekly data refresh. Auto-merges once CI is green." \
-              --json number --jq .number)
+              --body "Automated freshness-badge update from the weekly data refresh. Auto-merges once CI is green."
           fi
-          gh pr merge "$pr" --auto --squash
+          gh workflow run ci.yml --ref data/freshness-badge
+          gh pr merge data/freshness-badge --auto --squash
